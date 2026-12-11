@@ -149,6 +149,80 @@ class LaravelLocalization
     }
 
     /**
+     * Koppelt een taal aan een domein. Een resolver (zie LocaleDomainResolver)
+     * zegt welke taal de huidige host vastlegt en op welk domein een taal
+     * woont. Zonder resolver verandert er niets.
+     *
+     * @var \Dashed\LaravelLocalization\Interfaces\LocaleDomainResolver|null
+     */
+    protected static $localeDomainResolver = null;
+
+    public static function resolveLocaleDomainsUsing($resolver)
+    {
+        static::$localeDomainResolver = $resolver;
+    }
+
+    /**
+     * De taal die de host van dit verzoek vastlegt, of null.
+     */
+    public function localeFixedByHost()
+    {
+        if (! static::$localeDomainResolver) {
+            return null;
+        }
+
+        $locale = static::$localeDomainResolver->fixedLocale($this->request);
+
+        return ($locale && ! empty($this->supportedLocales[$locale])) ? $locale : null;
+    }
+
+    /**
+     * Origin (schema en host) van het domein waar $locale zonder prefix
+     * woont, of null als die taal geen eigen domein heeft.
+     */
+    public function originForLocale($locale)
+    {
+        if (! static::$localeDomainResolver || ! \is_string($locale)) {
+            return null;
+        }
+
+        return static::$localeDomainResolver->originFor($locale) ?: null;
+    }
+
+    /**
+     * Verbergt een URL naar $locale de prefix? Dat is de standaardtaal bij
+     * hideDefaultLocaleInURL, of een taal met een eigen domein.
+     */
+    protected function hidesPrefixForUrl($locale)
+    {
+        return ($locale === $this->defaultLocale && $this->hideDefaultLocaleInURL())
+            || $this->originForLocale($locale) !== null;
+    }
+
+    /**
+     * Zet de URL op het domein van $locale als die er een heeft.
+     */
+    protected function withLocaleOrigin($url, $locale)
+    {
+        $origin = $this->originForLocale($locale);
+
+        if ($origin === null || ! \is_string($url) || $url === '') {
+            return $url;
+        }
+
+        $parts = parse_url($url);
+        if (! $parts || empty($parts['host'])) {
+            return $url;
+        }
+
+        $path = ($parts['path'] ?? '')
+            .(isset($parts['query']) ? '?'.$parts['query'] : '')
+            .(isset($parts['fragment']) ? '#'.$parts['fragment'] : '');
+
+        return rtrim($origin, '/').$path;
+    }
+
+    /**
      * Set and return current locale.
      *
      * @param string $locale Locale to set the App to (optional)
@@ -167,11 +241,22 @@ class LaravelLocalization
             if (! $locale) {
                 $locale = $this->getForcedLocale();
             }
+
+            // Een domein dat een taal vastlegt: zonder taal in het pad geldt
+            // die taal, en het pad blijft zonder prefix.
+            $fixed = $this->localeFixedByHost();
+            if ($fixed && (empty($locale) || empty($this->supportedLocales[$this->getInversedLocaleFromMapping($locale)]))) {
+                $this->currentLocale = $fixed;
+                $locale = null;
+                $hostFixed = true;
+            }
         }
 
         $locale = $this->getInversedLocaleFromMapping($locale);
 
-        if (! empty($this->supportedLocales[$locale])) {
+        if (! empty($hostFixed)) {
+            // currentLocale staat al op de taal van het domein.
+        } elseif (! empty($this->supportedLocales[$locale])) {
             $this->currentLocale = $locale;
         } else {
             // if the first segment/locale passed is not valid
@@ -216,7 +301,8 @@ class LaravelLocalization
      */
     public function isHiddenDefault($locale)
     {
-        return  ($this->getDefaultLocale() === $locale && $this->hideDefaultLocaleInURL());
+        return ($this->getDefaultLocale() === $locale && $this->hideDefaultLocaleInURL())
+            || (\is_string($locale) && $this->localeFixedByHost() === $locale);
     }
 
     /**
@@ -330,7 +416,7 @@ class LaravelLocalization
         $locale = $this->getLocaleFromMapping($locale);
 
         if (! empty($locale)) {
-            if ($forceDefaultLocation || $locale != $this->getDefaultLocale() || ! $this->hideDefaultLocaleInURL()) {
+            if ($forceDefaultLocation || ! $this->hidesPrefixForUrl($locale)) {
                 $parsed_url['path'] = $locale.'/'.ltrim($parsed_url['path'], '/');
             }
         }
@@ -345,10 +431,10 @@ class LaravelLocalization
         $url = $this->unparseUrl($parsed_url);
 
         if ($this->checkUrl($url)) {
-            return $url.$urlQuery;
+            return $this->withLocaleOrigin($url, $locale).$urlQuery;
         }
 
-        return $this->createUrlFromUri($url).$urlQuery;
+        return $this->withLocaleOrigin($this->createUrlFromUri($url), $locale).$urlQuery;
     }
 
     /**
@@ -377,7 +463,7 @@ class LaravelLocalization
 
         $route = '';
 
-        if ($forceDefaultLocation || ! ($locale === $this->defaultLocale && $this->hideDefaultLocaleInURL())) {
+        if ($forceDefaultLocation || ! $this->hidesPrefixForUrl($locale)) {
             $route = '/'.$locale;
         }
         if (\is_string($locale) && $this->translator->has($transKeyName, $locale)) {
@@ -392,7 +478,7 @@ class LaravelLocalization
             return false;
         }
 
-        return rtrim($this->createUrlFromUri($route), '/');
+        return rtrim($this->withLocaleOrigin($this->createUrlFromUri($route), $locale), '/');
     }
 
     /**
@@ -575,6 +661,10 @@ class LaravelLocalization
     {
         if ($this->currentLocale) {
             return $this->currentLocale;
+        }
+
+        if ($fixed = $this->localeFixedByHost()) {
+            return $fixed;
         }
 
         if ($this->useAcceptLanguageHeader() && ! $this->app->runningInConsole()) {

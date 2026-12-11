@@ -31,6 +31,16 @@ class LaravelLocalizationRedirectFilter extends LaravelLocalizationMiddlewareBas
             $locale = $params[0];
 
             if (app('laravellocalization')->checkLocaleInSupportedLocales($locale)) {
+                // Een taal met een eigen domein: /en/pad op het domein van een
+                // andere taal gaat permanent naar /pad op het domein van en.
+                // Eerst, want ook een verborgen standaardtaal woont dan op dat domein.
+                $origin = app('laravellocalization')->originForLocale($locale);
+                if ($origin !== null && rtrim($origin, '/') !== rtrim($request->getSchemeAndHttpHost(), '/')) {
+                    $redirection = app('laravellocalization')->getLocalizedURL($locale, $request->fullUrl());
+
+                    return new RedirectResponse($redirection, 301, ['Vary' => 'Accept-Language']);
+                }
+
                 if (app('laravellocalization')->isHiddenDefault($locale)) {
                     $redirection = app('laravellocalization')->getNonLocalizedURL();
 
